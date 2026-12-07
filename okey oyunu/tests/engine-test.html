@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <title>Okey & 101 Motor Doğrulama Testleri</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #0f172a; color: #e2e8f0; padding: 24px; }
+    h1 { margin-top: 0; }
+    .summary { font-size: 1.2rem; font-weight: 700; margin-bottom: 16px; }
+    .pass { color: #4ade80; }
+    .fail { color: #f87171; }
+    li { margin: 6px 0; }
+  </style>
+</head>
+<body>
+  <h1>Okey &amp; 101 Motor Doğrulama Testleri</h1>
+  <div id="summary" class="summary">Çalıştırılıyor...</div>
+  <ul id="results"></ul>
+
+  <script type="module">
+    import { runAllTests } from './verify-core.js';
+
+    const report = runAllTests();
+    const summaryEl = document.getElementById('summary');
+    const listEl = document.getElementById('results');
+
+    summaryEl.textContent = `${report.passed}/${report.total} test geçti (${report.failed} başarısız)`;
+    summaryEl.className = `summary ${report.failed === 0 ? 'pass' : 'fail'}`;
+    document.title = report.failed === 0 ? 'PASS' : 'FAIL';
+
+    for (const r of report.results) {
+      const li = document.createElement('li');
+      li.className = r.ok ? 'pass' : 'fail';
+      li.textContent = `${r.ok ? '✓' : '✗'} ${r.name}${r.error ? ' — ' + r.error : ''}`;
+      listEl.appendChild(li);
+    }
+
+    window.__TEST_REPORT__ = report;
+  </script>
+</body>
+</html>

@@ -1,0 +1,18 @@
+{
+  "name": "okey-oyunu",
+  "version": "1.0.0",
+  "description": "Klasik Türk Okeyi ve 101 Okey (Düz & Katlamalı) - Çevrimdışı PWA & Capacitor Android",
+  "type": "module",
+  "scripts": {
+    "prepare:www": "node -e \"const fs=require('fs');const path=require('path');fs.rmSync('www',{recursive:true,force:true});fs.mkdirSync('www',{recursive:true});for(const f of ['index.html','manifest.json','sw.js']){if(fs.existsSync(f))fs.copyFileSync(f,path.join('www',f));}for(const d of ['src','styles','assets']){if(fs.existsSync(d))fs.cpSync(d,path.join('www',d),{recursive:true});}\"",
+    "cap:sync": "npm run prepare:www && npx cap sync android",
+    "test": "node tests/verify.mjs"
+  },
+  "dependencies": {
+    "@capacitor/android": "^6.1.2",
+    "@capacitor/core": "^6.1.2"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^6.1.2"
+  }
+}

@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="felt" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#14532d"/>
+      <stop offset="100%" stop-color="#062e18"/>
+    </linearGradient>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fffdf7"/>
+      <stop offset="100%" stop-color="#f3ead3"/>
+    </linearGradient>
+    <linearGradient id="wood" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#a16207"/>
+      <stop offset="100%" stop-color="#713f12"/>
+    </linearGradient>
+    <filter id="shadow" x="-10%" y="-10%" width="125%" height="125%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#000000" flood-opacity="0.45"/>
+    </filter>
+  </defs>
+
+  <!-- Green felt background -->
+  <rect width="512" height="512" rx="108" fill="url(#felt)"/>
+  <rect x="20" y="20" width="472" height="472" rx="92" fill="none" stroke="#22c55e" stroke-opacity="0.22" stroke-width="4"/>
+
+  <!-- Wooden rack bar -->
+  <rect x="64" y="376" width="384" height="54" rx="14" fill="url(#wood)" filter="url(#shadow)"/>
+  <rect x="74" y="382" width="364" height="10" rx="5" fill="#ca8a04" fill-opacity="0.4"/>
+
+  <!-- Back tile (blue 10) -->
+  <g transform="translate(115, 110) rotate(-8 85 125)" filter="url(#shadow)">
+    <rect width="160" height="236" rx="22" fill="url(#tile)" stroke="#d6cba8" stroke-width="4"/>
+    <text x="80" y="108" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-weight="800" font-size="82" fill="#1d4ed8">10</text>
+    <circle cx="80" cy="170" r="14" fill="#1d4ed8" fill-opacity="0.18"/>
+    <circle cx="80" cy="170" r="7" fill="#1d4ed8"/>
+  </g>
+
+  <!-- Front tile (red Okey 13) -->
+  <g transform="translate(226, 92) rotate(6 85 125)" filter="url(#shadow)">
+    <rect width="168" height="248" rx="22" fill="url(#tile)" stroke="#d6cba8" stroke-width="4"/>
+    <text x="84" y="112" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-weight="900" font-size="86" fill="#dc2626">13</text>
+    <!-- Okey star emblem -->
+    <polygon points="84,146 92,165 113,167 97,181 102,201 84,190 66,201 71,181 55,167 76,165" fill="#eab308" stroke="#b45309" stroke-width="2.5"/>
+  </g>
+</svg>

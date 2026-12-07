@@ -1,0 +1,20 @@
+{
+  "name": "Okey & 101 Okey",
+  "short_name": "Okey 101",
+  "description": "Çevrimdışı Klasik Türk Okeyi ve 101 Okey (Düz & Katlamalı)",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "landscape",
+  "background_color": "#062e18",
+  "theme_color": "#14532d",
+  "lang": "tr",
+  "icons": [
+    {
+      "src": "./assets/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
