@@ -1,4 +1,4 @@
-const CACHE_NAME = 'okey-101-v1';
+const CACHE_NAME = 'okey-101-v4';
 
 const PRECACHE_URLS = [
   './',
@@ -15,6 +15,12 @@ const PRECACHE_URLS = [
   './src/ai/classic-bot.js',
   './src/ai/okey101-bot.js',
   './src/ui/sound.js',
+  './src/ui/storage.js',
+  './src/ui/dom.js',
+  './src/ui/tile-view.js',
+  './src/ui/animator.js',
+  './src/ui/fx-canvas.js',
+  './src/ui/drag-drop.js',
   './src/ui/app.js'
 ];
 
@@ -51,23 +57,22 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
 
   event.respondWith(
-    caches.match(event.request).then((cached) => {
-      if (cached) {
-        return cached;
-      }
-      return fetch(event.request).then((response) => {
-        if (!response || response.status !== 200 || response.type !== 'basic') {
-          return response;
+    fetch(event.request)
+      .then((response) => {
+        if (response && response.status === 200 && response.type === 'basic') {
+          const clone = response.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
         }
-        const clone = response.clone();
-        caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
         return response;
-      }).catch(() => {
-        if (event.request.mode === 'navigate') {
-          return caches.match('./index.html');
-        }
-        return undefined;
-      });
-    })
+      })
+      .catch(() =>
+        caches.match(event.request, { ignoreSearch: true }).then((cached) => {
+          if (cached) return cached;
+          if (event.request.mode === 'navigate') {
+            return caches.match('./index.html');
+          }
+          return undefined;
+        })
+      )
   );
 });

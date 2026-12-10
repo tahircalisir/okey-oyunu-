@@ -1,5 +1,6 @@
 import {
   ACTION_TYPES,
+  DISCARD_DRAW_RULES,
   GAME_MODES,
   OKEY101_VARIANTS,
   RACK_CONFIG,
@@ -10,6 +11,7 @@ import {
   computeOkeySpec,
   createDeck,
   dealTiles,
+  isOkeyTile,
   selectIndicatorTile,
   shuffleDeck,
 } from './deck.js';
@@ -74,6 +76,7 @@ export class GameBus {
   _createInitialState(options = {}) {
     const mode = options.mode || GAME_MODES.CLASSIC;
     const variant = options.variant || OKEY101_VARIANTS.FLAT;
+    const discardDrawRule = options.discardDrawRule || DISCARD_DRAW_RULES.STRICT;
     const totalRounds = options.totalRounds ?? 5;
     const rackSlots = options.rackSlots ?? null;
     const rawPlayers = options.players && options.players.length === 4
@@ -96,6 +99,7 @@ export class GameBus {
     return {
       mode,
       variant,
+      discardDrawRule,
       rackSlots,
       round: 0,
       totalRounds,
@@ -109,7 +113,11 @@ export class GameBus {
       tableSets: [],
       lastDiscard: null,
       drewFromDiscardThisTurn: null,
-      highestOpeningScore: variant === OKEY101_VARIANTS.FOLDING ? 101 : 101,
+      usedDiscardTileThisTurn: false,
+      turnSnapshotBeforeDiscardDraw: null,
+      gostergeClaimed: false,
+      highestOpeningScore: 101,
+      highestOpeningPairs: 0,
       winnerIndex: null,
       roundSummary: null,
       actionLog: [],
@@ -194,6 +202,7 @@ export class GameBus {
     this._state = this._createInitialState({
       mode: newConfig.mode ?? this._state.mode,
       variant: newConfig.variant ?? this._state.variant,
+      discardDrawRule: newConfig.discardDrawRule ?? this._state.discardDrawRule,
       totalRounds: newConfig.totalRounds ?? this._state.totalRounds,
       rackSlots: newConfig.rackSlots ?? this._state.rackSlots,
       players: newConfig.players ?? this._state.players.map((p) => ({
@@ -243,6 +252,12 @@ export class GameBus {
       case ACTION_TYPES.FINISH_HAND:
         result = this._handleFinishHand(action);
         break;
+      case ACTION_TYPES.CLAIM_GOSTERGE:
+        result = this._handleClaimGosterge(action);
+        break;
+      case ACTION_TYPES.UNDO_DISCARD_DRAW:
+        result = this._handleUndoDiscardDraw(action);
+        break;
       case ACTION_TYPES.MOVE_RACK_TILE:
         result = this._handleMoveRackTile(action);
         break;
@@ -266,7 +281,7 @@ export class GameBus {
       this._emit({ type: action.type, action, result, state: this._state });
       this._emit({ type: 'stateChange', action, result, state: this._state });
     } else {
-      this._emit({ type: 'actionError', action, error: result.error, state: this._state });
+      this._emit({ type: 'actionError', action, error: result.error, penalty: result.penalty || 0, state: this._state });
     }
 
     return { ...result, state: this._state };
@@ -320,6 +335,14 @@ export class GameBus {
       discardTileId,
       arrangement,
     });
+  }
+
+  claimGosterge(playerIndex) {
+    return this.dispatch({ type: ACTION_TYPES.CLAIM_GOSTERGE, playerIndex });
+  }
+
+  undoDiscardDraw(playerIndex) {
+    return this.dispatch({ type: ACTION_TYPES.UNDO_DISCARD_DRAW, playerIndex });
   }
 
   moveRackTile(playerIndex, fromIndex, toIndex) {
@@ -389,7 +412,11 @@ export class GameBus {
       tableSets: [],
       lastDiscard: null,
       drewFromDiscardThisTurn: null,
+      usedDiscardTileThisTurn: false,
+      turnSnapshotBeforeDiscardDraw: null,
+      gostergeClaimed: false,
       highestOpeningScore: 101,
+      highestOpeningPairs: 0,
       winnerIndex: null,
       roundSummary: null,
     };
@@ -431,7 +458,7 @@ export class GameBus {
     const players = s.players.slice();
     players[playerIndex] = {
       ...players[playerIndex],
-      rack: addTileToRack(players[playerIndex].rack, tile),
+      rack: addTileToRack(players[playerIndex].rack, tile, null, s.okeySpec),
     };
 
     this._state = {
@@ -440,9 +467,64 @@ export class GameBus {
       players,
       phase: TURN_PHASES.PLAY,
       drewFromDiscardThisTurn: null,
+      usedDiscardTileThisTurn: false,
+      turnSnapshotBeforeDiscardDraw: null,
     };
 
     return { ok: true, tile };
+  }
+
+  _snapshotForUndo(s) {
+    return {
+      players: s.players.map((p) => ({
+        ...p,
+        rack: { ...p.rack, slots: p.rack.slots.slice() },
+        discards: p.discards.slice(),
+      })),
+      tableSets: s.tableSets.map((ts) => ({
+        ...ts,
+        tiles: ts.tiles.slice(),
+      })),
+      highestOpeningScore: s.highestOpeningScore,
+      highestOpeningPairs: s.highestOpeningPairs,
+      lastDiscard: s.lastDiscard ? { ...s.lastDiscard } : null,
+    };
+  }
+
+  _completeRound(tempState, winnerIndex, finishInfo = {}) {
+    const ruleEngine = this._getRuleEngine();
+    const scoreInfo = ruleEngine?.calculateRoundScores
+      ? ruleEngine.calculateRoundScores(tempState, winnerIndex, finishInfo)
+      : null;
+
+    let players = tempState.players;
+    if (scoreInfo?.scores) {
+      players = players.map((p, idx) => ({
+        ...p,
+        score: scoreInfo.scores[idx],
+      }));
+    }
+
+    const nextPhase =
+      tempState.round >= tempState.totalRounds ? TURN_PHASES.MATCH_OVER : TURN_PHASES.ROUND_OVER;
+
+    this._state = {
+      ...tempState,
+      players,
+      phase: nextPhase,
+      winnerIndex,
+      drewFromDiscardThisTurn: null,
+      usedDiscardTileThisTurn: false,
+      turnSnapshotBeforeDiscardDraw: null,
+      roundSummary: {
+        winnerIndex,
+        finishType: finishInfo.finishType || 'normal',
+        discardedOkey: Boolean(finishInfo.discardedOkey),
+        ...(scoreInfo || {}),
+      },
+    };
+
+    return this._state.roundSummary;
   }
 
   _handleDrawFromDiscard({ playerIndex }) {
@@ -460,6 +542,11 @@ export class GameBus {
       return { ok: false, error: 'Previous player has no discarded tile.' };
     }
 
+    const snapshot =
+      s.mode === GAME_MODES.OKEY_101 && s.discardDrawRule === DISCARD_DRAW_RULES.STRICT
+        ? this._snapshotForUndo(s)
+        : null;
+
     const prevDiscards = prevPlayer.discards.slice();
     const tile = prevDiscards.pop();
 
@@ -467,7 +554,7 @@ export class GameBus {
     players[prevIndex] = { ...prevPlayer, discards: prevDiscards };
     players[playerIndex] = {
       ...players[playerIndex],
-      rack: addTileToRack(players[playerIndex].rack, tile),
+      rack: addTileToRack(players[playerIndex].rack, tile, null, s.okeySpec),
     };
 
     this._state = {
@@ -475,11 +562,44 @@ export class GameBus {
       players,
       phase: TURN_PHASES.PLAY,
       drewFromDiscardThisTurn: tile,
+      usedDiscardTileThisTurn: false,
+      turnSnapshotBeforeDiscardDraw: snapshot,
       lastDiscard:
         s.lastDiscard && s.lastDiscard.playerIndex === prevIndex ? null : s.lastDiscard,
     };
 
     return { ok: true, tile, fromPlayerIndex: prevIndex };
+  }
+
+  _handleUndoDiscardDraw({ playerIndex }) {
+    const s = this._state;
+    if (s.phase !== TURN_PHASES.PLAY || s.currentTurn !== playerIndex) {
+      return { ok: false, error: 'Şu aşamada geri bırakma yapılamaz.' };
+    }
+    if (!s.turnSnapshotBeforeDiscardDraw || s.usedDiscardTileThisTurn) {
+      return { ok: false, error: 'Geri bırakılacak yandan çekim bulunmuyor.' };
+    }
+
+    const snap = s.turnSnapshotBeforeDiscardDraw;
+    const returnedTile = s.drewFromDiscardThisTurn;
+    const restoredPlayers = snap.players.map((sp, i) => ({
+      ...sp,
+      penaltyPoints: Math.max(sp.penaltyPoints || 0, s.players[i]?.penaltyPoints || 0),
+    }));
+    this._state = {
+      ...s,
+      players: restoredPlayers,
+      tableSets: snap.tableSets,
+      highestOpeningScore: snap.highestOpeningScore,
+      highestOpeningPairs: snap.highestOpeningPairs,
+      lastDiscard: snap.lastDiscard,
+      phase: TURN_PHASES.DRAW,
+      drewFromDiscardThisTurn: null,
+      usedDiscardTileThisTurn: false,
+      turnSnapshotBeforeDiscardDraw: null,
+    };
+
+    return { ok: true, tile: returnedTile };
   }
 
   _handleDiscardTile({ playerIndex, tileId }) {
@@ -497,12 +617,66 @@ export class GameBus {
       return { ok: false, error: `Tile ${tileId} not found on rack.` };
     }
 
+    const remainingTiles = getRackTiles(nextRack).length;
+
+    // R1: In 101 Okey, discarding the final tile after opening immediately finishes the hand (no discard penalty)
+    if (s.mode === GAME_MODES.OKEY_101 && player.hasOpened && remainingTiles === 0) {
+      const players = s.players.slice();
+      players[playerIndex] = {
+        ...player,
+        rack: nextRack,
+        discards: [...player.discards, tile],
+      };
+      const discardedOkey = Boolean(s.okeySpec && isOkeyTile(tile, s.okeySpec));
+      const finishType = discardedOkey
+        ? 'okey'
+        : player.openedType === 'pairs'
+          ? 'pairs'
+          : 'normal';
+      const tempState = {
+        ...s,
+        players,
+        lastDiscard: { playerIndex, tile },
+      };
+      const roundSummary = this._completeRound(tempState, playerIndex, {
+        finishType,
+        discardedOkey,
+      });
+      return {
+        ok: true,
+        tile,
+        finished: true,
+        winnerIndex: playerIndex,
+        roundSummary,
+        penalty: 0,
+        penaltyReason: null,
+      };
+    }
+
+    // R6: Strict/free discard-draw checks in 101 Okey
+    if (s.mode === GAME_MODES.OKEY_101 && s.drewFromDiscardThisTurn) {
+      if (s.discardDrawRule === DISCARD_DRAW_RULES.STRICT && !s.usedDiscardTileThisTurn) {
+        return {
+          ok: false,
+          error: 'Yandan aldığınız taşı masada kullanmalı veya ↩ Geri Bırak ile iade etmelisiniz.',
+        };
+      }
+      if (tile.id === s.drewFromDiscardThisTurn.id) {
+        return {
+          ok: false,
+          error: 'Yandan aldığınız taşı aynı turda geri atamazsınız.',
+        };
+      }
+    }
+
     const ruleEngine = this._getRuleEngine();
     let penalty = 0;
+    let penaltyReason = null;
     if (ruleEngine?.onDiscard) {
       const hookResult = ruleEngine.onDiscard(s, playerIndex, tile);
       if (hookResult?.penalty) {
         penalty = hookResult.penalty;
+        penaltyReason = hookResult.reason || null;
       }
     }
 
@@ -523,9 +697,11 @@ export class GameBus {
       phase: TURN_PHASES.DRAW,
       lastDiscard: { playerIndex, tile },
       drewFromDiscardThisTurn: null,
+      usedDiscardTileThisTurn: false,
+      turnSnapshotBeforeDiscardDraw: null,
     };
 
-    return { ok: true, tile, nextTurn, penalty };
+    return { ok: true, tile, nextTurn, penalty, penaltyReason };
   }
 
   _handleOpenSets({ playerIndex, sets, openType = 'sets' }) {
@@ -556,6 +732,13 @@ export class GameBus {
         }
         allTileIds.push(t.id);
       }
+    }
+
+    const uniqueUsedCount = new Set(allTileIds).size;
+    const remainingAfterOpen = getRackTiles(player.rack).length - uniqueUsedCount;
+    // Sets opening must leave at least 1 tile to discard; pairs opening may finish with 0 tiles left (11 pairs / final pair)
+    if (openType !== 'pairs' && remainingAfterOpen < 1) {
+      return { ok: false, error: 'Bitmek için ıstakada atılacak en az 1 taş kalmalıdır.' };
     }
 
     const ruleEngine = this._getRuleEngine();
@@ -597,15 +780,45 @@ export class GameBus {
     };
 
     const highestOpeningScore =
-      openScore > s.highestOpeningScore ? openScore : s.highestOpeningScore;
+      openType === 'sets' && !player.hasOpened && openScore > s.highestOpeningScore
+        ? openScore
+        : s.highestOpeningScore;
 
-    this._state = {
+    const highestOpeningPairs =
+      openType === 'pairs' && !player.hasOpened && addedTableSets.length > s.highestOpeningPairs
+        ? addedTableSets.length
+        : s.highestOpeningPairs;
+
+    const usedDrawnTile =
+      s.usedDiscardTileThisTurn ||
+      Boolean(s.drewFromDiscardThisTurn && allTileIds.includes(s.drewFromDiscardThisTurn.id));
+
+    const nextState = {
       ...s,
       players,
       tableSets: [...s.tableSets, ...addedTableSets],
       highestOpeningScore,
+      highestOpeningPairs,
+      usedDiscardTileThisTurn: usedDrawnTile,
+      turnSnapshotBeforeDiscardDraw: usedDrawnTile ? null : s.turnSnapshotBeforeDiscardDraw,
     };
 
+    // R1/R4: Pairs opening that leaves 0 tiles immediately finishes the hand (2x pairs win)
+    if (openType === 'pairs' && getRackTiles(nextRack).length === 0) {
+      const roundSummary = this._completeRound(nextState, playerIndex, {
+        finishType: 'pairs',
+      });
+      return {
+        ok: true,
+        addedTableSets,
+        openScore,
+        finished: true,
+        winnerIndex: playerIndex,
+        roundSummary,
+      };
+    }
+
+    this._state = nextState;
     return { ok: true, addedTableSets, openScore };
   }
 
@@ -627,6 +840,9 @@ export class GameBus {
     const slotIdx = findTileSlot(player.rack, tileId);
     if (slotIdx === -1) {
       return { ok: false, error: `Tile ${tileId} not found on rack.` };
+    }
+    if (getRackTiles(player.rack).length - 1 < 1) {
+      return { ok: false, error: 'Bitmek için ıstakada atılacak en az 1 taş kalmalıdır.' };
     }
     const tile = player.rack.slots[slotIdx];
     const targetSet = s.tableSets[targetIdx];
@@ -650,7 +866,17 @@ export class GameBus {
     const tableSets = s.tableSets.slice();
     tableSets[targetIdx] = { ...targetSet, tiles: updatedTiles };
 
-    this._state = { ...s, players, tableSets };
+    const usedDrawnTile =
+      s.usedDiscardTileThisTurn ||
+      Boolean(s.drewFromDiscardThisTurn && tileId === s.drewFromDiscardThisTurn.id);
+
+    this._state = {
+      ...s,
+      players,
+      tableSets,
+      usedDiscardTileThisTurn: usedDrawnTile,
+      turnSnapshotBeforeDiscardDraw: usedDrawnTile ? null : s.turnSnapshotBeforeDiscardDraw,
+    };
     return { ok: true, targetSet: tableSets[targetIdx] };
   }
 
@@ -696,7 +922,17 @@ export class GameBus {
     const tableSets = s.tableSets.slice();
     tableSets[targetIdx] = { ...targetSet, tiles: check.updatedTiles };
 
-    this._state = { ...s, players, tableSets };
+    const usedDrawnTile =
+      s.usedDiscardTileThisTurn ||
+      Boolean(s.drewFromDiscardThisTurn && replacementTileId === s.drewFromDiscardThisTurn.id);
+
+    this._state = {
+      ...s,
+      players,
+      tableSets,
+      usedDiscardTileThisTurn: usedDrawnTile,
+      turnSnapshotBeforeDiscardDraw: usedDrawnTile ? null : s.turnSnapshotBeforeDiscardDraw,
+    };
     return { ok: true, stolenOkey: check.stolenOkey, targetSet: tableSets[targetIdx] };
   }
 
@@ -732,6 +968,36 @@ export class GameBus {
     let nextRack = player.rack;
     let nextDiscards = player.discards;
     let lastDiscard = s.lastDiscard;
+    let nextTableSets = s.tableSets;
+    let nextHasOpened = player.hasOpened;
+    let nextOpenedType = player.openedType;
+
+    // In 101 Okey, move finished arrangement sets from rack to tableSets to conserve all 106 tiles
+    if (s.mode === GAME_MODES.OKEY_101 && Array.isArray(arrangement) && arrangement.length > 0) {
+      const added = [];
+      for (const entry of arrangement) {
+        const setTiles = Array.isArray(entry) ? entry : entry.tiles || [];
+        const setType = Array.isArray(entry)
+          ? setTiles.length === 2
+            ? SET_TYPES.PAIR
+            : SET_TYPES.RUN
+          : entry.type || SET_TYPES.RUN;
+        for (const t of setTiles) {
+          nextRack = removeTileFromRack(nextRack, t.id).rack;
+        }
+        added.push({
+          id: nextSetId(),
+          ownerIndex: playerIndex,
+          type: setType,
+          tiles: setTiles.slice(),
+        });
+      }
+      nextTableSets = [...s.tableSets, ...added];
+      nextHasOpened = true;
+      if (!nextOpenedType) {
+        nextOpenedType = added.every((a) => a.type === SET_TYPES.PAIR) ? 'pairs' : 'sets';
+      }
+    }
 
     if (discardTileId) {
       const removed = removeTileFromRack(nextRack, discardTileId);
@@ -743,40 +1009,58 @@ export class GameBus {
       lastDiscard = { playerIndex, tile: removed.tile };
     }
 
-    let players = s.players.slice();
+    const players = s.players.slice();
     players[playerIndex] = {
       ...player,
       rack: nextRack,
       discards: nextDiscards,
+      hasOpened: nextHasOpened,
+      openedType: nextOpenedType,
     };
 
-    const tempState = { ...s, players, lastDiscard };
-    const scoreInfo = ruleEngine?.calculateRoundScores
-      ? ruleEngine.calculateRoundScores(tempState, playerIndex, finishInfo)
-      : null;
+    const tempState = { ...s, players, tableSets: nextTableSets, lastDiscard };
+    const roundSummary = this._completeRound(tempState, playerIndex, finishInfo);
 
-    if (scoreInfo?.scores) {
-      players = players.map((p, idx) => ({
-        ...p,
-        score: scoreInfo.scores[idx],
-      }));
+    return { ok: true, winnerIndex: playerIndex, roundSummary };
+  }
+
+  _handleClaimGosterge({ playerIndex }) {
+    const s = this._state;
+    if (s.mode !== GAME_MODES.CLASSIC) {
+      return { ok: false, error: 'Gösterge sadece Klasik Okey modunda geçerlidir.' };
+    }
+    if (s.phase !== TURN_PHASES.DRAW && s.phase !== TURN_PHASES.PLAY) {
+      return { ok: false, error: 'Gösterge şu aşamada gösterilemez.' };
+    }
+    if (s.gostergeClaimed) {
+      return { ok: false, error: 'Bu elde gösterge zaten gösterildi.' };
+    }
+    if (!s.players.every((p) => p.discards.length === 0)) {
+      return { ok: false, error: 'Gösterge sadece el başında ilk taş atılmadan gösterilebilir.' };
     }
 
-    const nextPhase = s.round >= s.totalRounds ? TURN_PHASES.MATCH_OVER : TURN_PHASES.ROUND_OVER;
+    const ruleEngine = this._getRuleEngine();
+    if (!ruleEngine?.applyGostergePenalty) {
+      return { ok: false, error: 'Gösterge kuralı bu modda desteklenmiyor.' };
+    }
+
+    const res = ruleEngine.applyGostergePenalty(s, playerIndex);
+    if (!res.ok) {
+      return { ok: false, error: res.error || 'Elinde gösterge taşı bulunamadı.' };
+    }
+
+    const players = s.players.map((p, idx) => ({
+      ...p,
+      score: res.scores[idx],
+    }));
 
     this._state = {
-      ...tempState,
+      ...s,
       players,
-      phase: nextPhase,
-      winnerIndex: playerIndex,
-      roundSummary: {
-        winnerIndex: playerIndex,
-        finishType: finishInfo.finishType || 'normal',
-        ...(scoreInfo || {}),
-      },
+      gostergeClaimed: true,
     };
 
-    return { ok: true, winnerIndex: playerIndex, roundSummary: this._state.roundSummary };
+    return { ok: true, holderIndex: playerIndex, tile: res.tile, scores: res.scores };
   }
 
   _handleMoveRackTile({ playerIndex, fromIndex, toIndex }) {

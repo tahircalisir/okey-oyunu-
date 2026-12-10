@@ -12,6 +12,7 @@ import {
 } from '../engine/deck.js';
 import { getRackTiles } from '../engine/rack.js';
 import {
+  findGostergeInHand,
   findWinningPartition,
   validateGroup,
   validateRun,
@@ -105,52 +106,62 @@ function extractGreedySetsAndLeftovers(tiles, okeySpec) {
   // Build candidate 3+ tile sets (without okeys first, then with 1 okey)
   const candidates = [];
 
-  // Same-color runs (without okeys)
+  // Same-color runs (without okeys) — supports both copies of identical tiles
   const byColor = new Map();
   for (const f of fixed) {
     if (!byColor.has(f.color)) byColor.set(f.color, new Map());
     const numMap = byColor.get(f.color);
-    if (!numMap.has(f.number)) numMap.set(f.number, f.tile);
+    if (!numMap.has(f.number)) numMap.set(f.number, []);
+    numMap.get(f.number).push(f.tile);
   }
 
   for (const numMap of byColor.values()) {
     const nums = Array.from(numMap.keys()).sort((a, b) => a - b);
-    // Find consecutive runs
-    let i = 0;
-    while (i < nums.length) {
-      let j = i;
-      while (j + 1 < nums.length && nums[j + 1] === nums[j] + 1) {
-        j++;
+    for (let copy = 0; copy < 2; copy++) {
+      const availNums = nums.filter((n) => numMap.get(n).length > copy);
+      let i = 0;
+      while (i < availNums.length) {
+        let j = i;
+        while (j + 1 < availNums.length && availNums[j + 1] === availNums[j] + 1) {
+          j++;
+        }
+        const runLen = j - i + 1;
+        if (runLen >= 3) {
+          const setTiles = [];
+          for (let k = i; k <= j; k++) setTiles.push(numMap.get(availNums[k])[copy]);
+          candidates.push({ tiles: setTiles, okeysUsed: 0, score: setTiles.length * 25 });
+        }
+        i = j + 1;
       }
-      const runLen = j - i + 1;
-      if (runLen >= 3) {
-        const setTiles = [];
-        for (let k = i; k <= j; k++) setTiles.push(numMap.get(nums[k]));
-        candidates.push({ tiles: setTiles, okeysUsed: 0, score: setTiles.length * 25 });
-      }
-      i = j + 1;
-    }
-    // Check 12-13-1 wrap
-    if (numMap.has(12) && numMap.has(13) && numMap.has(1)) {
-      const setTiles = [numMap.get(12), numMap.get(13), numMap.get(1)];
-      if (validateRun(setTiles, okeySpec).valid) {
-        candidates.push({ tiles: setTiles, okeysUsed: 0, score: 75 });
+      if (
+        (numMap.get(12)?.length || 0) > copy &&
+        (numMap.get(13)?.length || 0) > copy &&
+        (numMap.get(1)?.length || 0) > copy
+      ) {
+        const setTiles = [numMap.get(12)[copy], numMap.get(13)[copy], numMap.get(1)[copy]];
+        if (validateRun(setTiles, okeySpec).valid) {
+          candidates.push({ tiles: setTiles, okeysUsed: 0, score: 75 });
+        }
       }
     }
   }
 
-  // Same-number groups (without okeys)
+  // Same-number groups (without okeys) — supports both copies
   const byNumber = new Map();
   for (const f of fixed) {
     if (!byNumber.has(f.number)) byNumber.set(f.number, new Map());
     const colMap = byNumber.get(f.number);
-    if (!colMap.has(f.color)) colMap.set(f.color, f.tile);
+    if (!colMap.has(f.color)) colMap.set(f.color, []);
+    colMap.get(f.color).push(f.tile);
   }
 
   for (const colMap of byNumber.values()) {
-    if (colMap.size >= 3) {
-      const setTiles = Array.from(colMap.values());
-      if (validateGroup(setTiles, okeySpec).valid) {
+    for (let copy = 0; copy < 2; copy++) {
+      const setTiles = [];
+      for (const arr of colMap.values()) {
+        if (arr.length > copy) setTiles.push(arr[copy]);
+      }
+      if (setTiles.length >= 3 && validateGroup(setTiles, okeySpec).valid) {
         candidates.push({ tiles: setTiles, okeysUsed: 0, score: setTiles.length * 25 });
       }
     }
@@ -407,16 +418,25 @@ export function decideClassicPlay(state, playerIndex) {
 }
 
 /**
- * Executes a full Classic Okey bot turn (draw if in DRAW phase, then finish or discard in PLAY phase)
- * against a GameBus instance.
+ * Executes a single atomic step of a Classic Okey bot turn (claim gosterge, draw, or finish/discard)
+ * so the UI can pace and animate each action smoothly.
  * @param {import('../engine/game-bus.js').GameBus} bus
  * @param {number} playerIndex
- * @returns {{ ok: boolean, actionTaken?: string, error?: string }}
+ * @returns {{ ok: boolean, done: boolean, actionTaken?: string, tile?: import('../engine/types.js').Tile, error?: string }}
  */
-export function executeClassicBotTurn(bus, playerIndex) {
-  let state = bus.getState();
+export function executeClassicBotStep(bus, playerIndex) {
+  const state = bus.getState();
   if (state.currentTurn !== playerIndex) {
-    return { ok: false, error: 'Not this bot turn.' };
+    return { ok: false, done: true, error: 'Not this bot turn.' };
+  }
+
+  if (
+    !state.gostergeClaimed &&
+    state.players.every((p) => p.discards.length === 0) &&
+    findGostergeInHand(state.players[playerIndex].rack, state.indicator)
+  ) {
+    const res = bus.claimGosterge(playerIndex);
+    return { ok: res.ok, done: false, actionTaken: 'claimGosterge', error: res.error };
   }
 
   if (state.phase === TURN_PHASES.DRAW) {
@@ -427,12 +447,16 @@ export function executeClassicBotTurn(bus, playerIndex) {
         : bus.drawFromDeck(playerIndex);
 
     if (!drawRes.ok) {
-      return { ok: false, error: drawRes.error };
+      return { ok: false, done: true, error: drawRes.error };
     }
-    state = bus.getState();
-    if (state.phase === TURN_PHASES.ROUND_OVER || state.phase === TURN_PHASES.MATCH_OVER) {
-      return { ok: true, actionTaken: 'deck_empty' };
-    }
+    const after = bus.getState();
+    const ended = after.phase === TURN_PHASES.ROUND_OVER || after.phase === TURN_PHASES.MATCH_OVER;
+    return {
+      ok: true,
+      done: ended,
+      actionTaken: ended ? 'deck_empty' : drawDecision.source === 'discard' ? 'drawFromDiscard' : 'drawFromDeck',
+      tile: drawRes.tile,
+    };
   }
 
   if (state.phase === TURN_PHASES.PLAY) {
@@ -443,12 +467,28 @@ export function executeClassicBotTurn(bus, playerIndex) {
         playDecision.discardTile.id,
         playDecision.sets
       );
-      return { ok: res.ok, actionTaken: 'finish', error: res.error };
+      return { ok: res.ok, done: true, actionTaken: 'finish', tile: playDecision.discardTile, error: res.error };
     }
 
     const res = bus.discardTile(playerIndex, playDecision.discardTile.id);
-    return { ok: res.ok, actionTaken: 'discard', tile: playDecision.discardTile, error: res.error };
+    return { ok: res.ok, done: true, actionTaken: 'discard', tile: playDecision.discardTile, error: res.error };
   }
 
-  return { ok: false, error: `Unexpected phase: ${state.phase}` };
+  return { ok: false, done: true, error: `Unexpected phase: ${state.phase}` };
+}
+
+/**
+ * Executes a full Classic Okey bot turn (draw if in DRAW phase, then finish or discard in PLAY phase)
+ * against a GameBus instance.
+ * @param {import('../engine/game-bus.js').GameBus} bus
+ * @param {number} playerIndex
+ * @returns {{ ok: boolean, actionTaken?: string, error?: string }}
+ */
+export function executeClassicBotTurn(bus, playerIndex) {
+  let lastRes = { ok: false, error: 'No step taken.' };
+  for (let i = 0; i < 4; i++) {
+    lastRes = executeClassicBotStep(bus, playerIndex);
+    if (!lastRes.ok || lastRes.done) break;
+  }
+  return lastRes;
 }

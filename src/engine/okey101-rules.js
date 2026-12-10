@@ -12,6 +12,7 @@ import {
 } from './deck.js';
 
 export const OKEY101_PENALTY = 101;
+export const OKEY101_UNOPENED_PENALTY = 202;
 export const OKEY101_MIN_OPEN_SCORE = 101;
 export const OKEY101_MIN_PAIRS = 5;
 
@@ -64,7 +65,7 @@ export function validateRun(tiles, okeySpec) {
 
   const len = tiles.length;
 
-  for (let start = MIN_NUMBER; start <= MAX_NUMBER - len + 1; start++) {
+  for (let start = MAX_NUMBER - len + 1; start >= MIN_NUMBER; start--) {
     const seq = [];
     for (let i = 0; i < len; i++) {
       seq.push(start + i);
@@ -363,40 +364,37 @@ export function canStealOkeyFromSet(replacementTile, targetSet, okeySpec) {
     return { ok: false, error: 'Geçersiz taş veya hedef per.' };
   }
 
+  if (targetSet.type === SET_TYPES.PAIR) {
+    return { ok: false, error: 'Çiftlerden okey çalınamaz.' };
+  }
+
   if (isOkeyTile(replacementTile, okeySpec)) {
     return { ok: false, error: 'Okey taşı ile yerden okey çalınamaz.' };
   }
 
   const setCheck = validateSet(targetSet, okeySpec);
-  if (!setCheck.ok || !setCheck.assignments) {
+  if (!setCheck.ok) {
     return { ok: false, error: 'Hedef per geçerli değil.' };
   }
 
-  const repResolved = resolveTileValue(replacementTile, okeySpec);
+  // Try replacing any real Okey in the set with replacementTile and validate the resulting set.
+  // This naturally handles both missing colors in a 3-tile group and both valid ends of a run.
+  for (let idx = 0; idx < targetSet.tiles.length; idx++) {
+    const t = targetSet.tiles[idx];
+    if (!isOkeyTile(t, okeySpec)) continue;
 
-  const okeyIdx = setCheck.assignments.findIndex(
-    (a) => a.isOkey && a.color === repResolved.color && a.number === repResolved.number
-  );
-
-  if (okeyIdx === -1) {
-    return { ok: false, error: 'Bu taş yerdeki perdeki okeyin gerçek değeriyle eşleşmiyor.' };
+    const candidate = targetSet.tiles.map((orig, i) => (i === idx ? replacementTile : orig));
+    const recheck = validateSet({ type: targetSet.type || setCheck.type, tiles: candidate }, okeySpec);
+    if (recheck.ok) {
+      return {
+        ok: true,
+        stolenOkey: t,
+        updatedTiles: recheck.orderedTiles || candidate,
+      };
+    }
   }
 
-  const stolenOkey = setCheck.assignments[okeyIdx].tile;
-  const updatedTiles = setCheck.assignments.map((a, idx) =>
-    idx === okeyIdx ? replacementTile : a.tile
-  );
-
-  const recheck = validateSet({ type: targetSet.type, tiles: updatedTiles }, okeySpec);
-  if (!recheck.ok) {
-    return { ok: false, error: recheck.error || 'Okey çalındıktan sonra per geçersiz oldu.' };
-  }
-
-  return {
-    ok: true,
-    stolenOkey,
-    updatedTiles: recheck.orderedTiles || updatedTiles,
-  };
+  return { ok: false, error: 'Bu taş yerdeki perdeki okeyin gerçek değeriyle eşleşmiyor.' };
 }
 
 /**
@@ -415,6 +413,24 @@ export function getRequiredOpeningScore(state) {
     return OKEY101_MIN_OPEN_SCORE;
   }
   return Math.max(OKEY101_MIN_OPEN_SCORE, (state.highestOpeningScore || OKEY101_MIN_OPEN_SCORE) + 1);
+}
+
+/**
+ * Returns the minimum required pair count to open pairs for the current table state.
+ * @param {Object} state
+ * @returns {number}
+ */
+export function getRequiredOpeningPairs(state) {
+  if (state.variant !== OKEY101_VARIANTS.FOLDING) {
+    return OKEY101_MIN_PAIRS;
+  }
+  const someoneOpenedPairs =
+    (state.highestOpeningPairs || 0) >= OKEY101_MIN_PAIRS ||
+    state.players.some((p) => p.hasOpened && p.openedType === 'pairs');
+  if (!someoneOpenedPairs) {
+    return OKEY101_MIN_PAIRS;
+  }
+  return Math.max(OKEY101_MIN_PAIRS, (state.highestOpeningPairs || OKEY101_MIN_PAIRS) + 1);
 }
 
 /**
@@ -455,10 +471,11 @@ export function createOkey101RuleEngine() {
       }
 
       if (openType === 'pairs') {
-        if (!player.hasOpened && sets.length < OKEY101_MIN_PAIRS) {
+        const requiredPairs = getRequiredOpeningPairs(state);
+        if (!player.hasOpened && sets.length < requiredPairs) {
           return {
             ok: false,
-            error: `Çift açmak için en az ${OKEY101_MIN_PAIRS} çift gereklidir.`,
+            error: `Çift açmak için en az ${requiredPairs} çift gereklidir.`,
             penalty: OKEY101_PENALTY,
           };
         }
@@ -479,6 +496,9 @@ export function createOkey101RuleEngine() {
       // Opening sets ('sets')
       let totalScore = 0;
       for (const entry of sets) {
+        if (normalizeSetEntry(entry).type === SET_TYPES.PAIR) {
+          return { ok: false, error: 'Seri açılışında çift kullanılamaz.', penalty: OKEY101_PENALTY };
+        }
         const check = validateSet(entry, okeySpec);
         if (!check.ok) {
           return { ok: false, error: check.error, penalty: OKEY101_PENALTY };
@@ -526,6 +546,9 @@ export function createOkey101RuleEngine() {
       const player = state.players[playerIndex];
       if (!player.hasOpened) {
         return { ok: false, error: 'Yerden okey çalmak için önce elinizi açmalısınız.' };
+      }
+      if (player.openedType === 'pairs') {
+        return { ok: false, error: 'Çift açan oyuncu yerden okey çalamaz.' };
       }
       return canStealOkeyFromSet(replacementTile, targetSet, state.okeySpec);
     },
@@ -575,6 +598,9 @@ export function createOkey101RuleEngine() {
         if (!player.hasOpened) {
           return { ok: false, error: 'Bitmek için elinizi açmış olmalısınız.' };
         }
+        if (player.openedType !== 'pairs' && !discardTile) {
+          return { ok: false, error: 'Seri/per bitişinde atılacak son 1 taş seçilmelidir.' };
+        }
         const finishType =
           discardTile && isOkeyTile(discardTile, okeySpec)
             ? 'okey'
@@ -605,6 +631,9 @@ export function createOkey101RuleEngine() {
         const isPairs = arrangement.every(
           (entry) => normalizeSetEntry(entry).type === SET_TYPES.PAIR
         );
+        if (!isPairs && !discardTile) {
+          return { ok: false, error: 'Seri/per bitişinde atılacak son 1 taş seçilmelidir.' };
+        }
         const openCheck = this.validateOpenSets(
           state,
           playerIndex,
@@ -621,7 +650,9 @@ export function createOkey101RuleEngine() {
             ? 'okey'
             : isPairs
               ? 'pairs'
-              : 'normal';
+              : !player.hasOpened
+                ? 'elden'
+                : 'normal';
         return { ok: true, finishType };
       }
 
@@ -636,8 +667,10 @@ export function createOkey101RuleEngine() {
      */
     calculateRoundScores(state, winnerIndex, finishInfo = {}) {
       const finishType = finishInfo.finishType || 'normal';
-      const multiplier = finishType === 'okey' || finishType === 'pairs' ? 2 : 1;
+      const multiplier =
+        finishType === 'okey' || finishType === 'pairs' || finishType === 'elden' ? 2 : 1;
       const okeySpec = state.okeySpec;
+      const hasWinner = winnerIndex !== null && winnerIndex !== undefined;
 
       const deltas = [];
       const scores = [];
@@ -650,10 +683,13 @@ export function createOkey101RuleEngine() {
         const inRoundPenalty = p.penaltyPoints || 0;
 
         let delta = 0;
-        if (winnerIndex === i) {
+        if (hasWinner && winnerIndex === i) {
           delta = -OKEY101_PENALTY * multiplier + inRoundPenalty;
+        } else if (hasWinner) {
+          const basePenalty = p.hasOpened ? handPoints : OKEY101_UNOPENED_PENALTY;
+          delta = basePenalty * multiplier + inRoundPenalty;
         } else {
-          delta = handPoints * multiplier + inRoundPenalty;
+          delta = handPoints + inRoundPenalty;
         }
 
         deltas.push(delta);
@@ -662,7 +698,7 @@ export function createOkey101RuleEngine() {
           playerIndex: i,
           handPoints,
           inRoundPenalty,
-          multiplier: winnerIndex === i ? 1 : multiplier,
+          multiplier: hasWinner && winnerIndex === i ? 1 : multiplier,
           delta,
           newScore: (p.score || 0) + delta,
         });

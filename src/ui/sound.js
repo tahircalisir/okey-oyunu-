@@ -246,6 +246,32 @@ export class SoundManager {
   }
 
   /**
+   * Bright two-note chime when claiming Gösterge in Classic Okey.
+   */
+  playGosterge() {
+    const ctx = this._ensureContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    [587.33, 880].forEach((freq, i) => {
+      const start = now + i * 0.075;
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, start);
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.linearRampToValueAtTime(0.16, start + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.24);
+
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.25);
+    });
+  }
+
+  /**
    * Subtle UI button tap.
    */
   playButton() {

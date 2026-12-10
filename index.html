@@ -11,7 +11,7 @@
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="assets/icon.svg" />
   <link rel="apple-touch-icon" href="assets/icon.svg" />
-  <link rel="stylesheet" href="styles/main.css" />
+  <link rel="stylesheet" href="styles/main.css?v=8" />
 </head>
 <body>
   <!-- Portrait Orientation Prompt (Mobile) -->
@@ -54,6 +54,14 @@
           <div class="segmented" role="radiogroup" aria-label="101 Türü">
             <button type="button" class="seg-btn active" data-variant="flat">Düz (101)</button>
             <button type="button" class="seg-btn" data-variant="folding">Katlamalı</button>
+          </div>
+        </div>
+
+        <div id="row-101-discard-rule" class="form-row hidden">
+          <label class="form-label">Yandan Taş Alma</label>
+          <div class="segmented" role="radiogroup" aria-label="Yandan Taş Alma Kuralı">
+            <button type="button" class="seg-btn active" data-discard-rule="strict">Katı (101)</button>
+            <button type="button" class="seg-btn" data-discard-rule="free">Serbest</button>
           </div>
         </div>
 
@@ -102,6 +110,7 @@
       <div id="turn-banner" class="turn-banner">Sıra Sizde</div>
 
       <div class="hud-right">
+        <button id="btn-help" class="icon-btn" type="button" title="Kurallar ve Kısayollar">?</button>
         <button id="btn-scores" class="icon-btn" type="button" title="Puan Tablosu">🏆</button>
         <button id="btn-game-sound" class="icon-btn" type="button" title="Sesi Aç/Kapat">🔊</button>
       </div>
@@ -120,6 +129,7 @@
             </div>
           </div>
           <span class="opp-open-badge hidden" id="opp-open-2">Açtı</span>
+          <div id="opp-bubble-2" class="opp-bubble opp-bubble-bottom hidden" aria-live="polite"></div>
         </div>
         <div class="discard-slot discard-top" id="discard-seat-2" title="Üst oyuncunun attığı"></div>
       </div>
@@ -135,6 +145,7 @@
             </div>
           </div>
           <span class="opp-open-badge hidden" id="opp-open-3">Açtı</span>
+          <div id="opp-bubble-3" class="opp-bubble opp-bubble-right hidden" aria-live="polite"></div>
         </div>
         <div class="discard-slot discard-left interactive-discard" id="discard-seat-3" title="Yandan taş çek">
           <span class="discard-hint">Çek</span>
@@ -151,7 +162,7 @@
             <span class="pile-label">Yerden Çek</span>
           </button>
 
-          <div class="indicator-pile" title="Gösterge Taşı">
+          <div class="indicator-pile" id="indicator-pile" title="Gösterge Taşı">
             <div id="indicator-tile-slot" class="indicator-slot"></div>
             <span id="okey-hint" class="pile-label">Okey: -</span>
           </div>
@@ -161,7 +172,7 @@
         <div id="melds-area" class="melds-area hidden">
           <div class="melds-header">
             <span>Masadaki Perler</span>
-            <span id="melds-hint" class="melds-hint">İşlemek için ıstakadan taş seçip pere dokunun</span>
+            <span id="melds-hint" class="melds-hint">Taşı pere sürükleyin veya seçip dokunun</span>
           </div>
           <div id="melds-list" class="melds-list"></div>
         </div>
@@ -179,6 +190,7 @@
             </div>
           </div>
           <span class="opp-open-badge hidden" id="opp-open-1">Açtı</span>
+          <div id="opp-bubble-1" class="opp-bubble opp-bubble-left hidden" aria-live="polite"></div>
         </div>
       </div>
 
@@ -204,6 +216,8 @@
         </div>
 
         <div class="action-group">
+          <button id="btn-claim-gosterge" class="btn btn-gosterge hidden" type="button" title="Gösterge taşını göster (-1 puan)">✨ Gösterge</button>
+          <button id="btn-undo-discard" class="btn btn-undo hidden" type="button" title="Yandan çektiğin taşı geri bırak ve desteden çek">↩ Geri Bırak</button>
           <button id="btn-open-101" class="btn btn-accent hidden" type="button">Yere Aç</button>
           <button id="btn-open-pairs-101" class="btn btn-accent hidden" type="button">Çift Aç</button>
           <button id="btn-discard-selected" class="btn btn-warning" type="button" disabled>Taş At</button>
@@ -213,10 +227,48 @@
 
       <div id="player-rack" class="wooden-rack" aria-label="Oyuncu Istakası"></div>
     </footer>
+    <canvas id="fx-canvas" class="fx-canvas" aria-hidden="true"></canvas>
   </section>
 
   <!-- Toast Container -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <!-- Help / Rules Modal -->
+  <div id="help-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="help-modal-title">
+    <div class="modal-card modal-card-wide">
+      <h2 id="help-modal-title">Oyun Kuralları &amp; Kısayollar</h2>
+      <div id="help-modal-body" class="help-body">
+        <div class="help-section">
+          <h3>Kontroller</h3>
+          <ul>
+            <li><strong>Tek dokunuş:</strong> Taş seç / seçimi kaldır.</li>
+            <li><strong>Çift dokunuş:</strong> Sıranızdayken taşı hızlıca atar.</li>
+            <li><strong>Sürükle-bırak:</strong> Istakada taş dizin, sağ alttaki kutuya atın, 101'de per üstüne bırakıp işleyin veya Klasik'te <strong>Gösterge</strong> üstüne bırakıp bitirin.</li>
+          </ul>
+        </div>
+        <div class="help-section">
+          <h3>Klasik Türk Okeyi</h3>
+          <ul>
+            <li>14 taşla başlanır (başlayan 15). <code>12-13-1</code> serisi geçerlidir, <code>13-1-2</code> geçersizdir.</li>
+            <li>El başında gösterge elinizdeyse <strong>✨ Gösterge</strong> ile rakiplerden -1 puan düşebilirsiniz.</li>
+            <li>Normal bitiş <strong>-2</strong>, Çifte (7 çift) <strong>-4</strong>, Okey atarak bitiş <strong>-4</strong> (Çifte + Okey <strong>-8</strong>).</li>
+          </ul>
+        </div>
+        <div class="help-section">
+          <h3>101 Okey (Düz &amp; Katlamalı)</h3>
+          <ul>
+            <li>21 taşla başlanır (başlayan 22). <code>12-13-1</code> serisi 101'de geçersizdir.</li>
+            <li>En az <strong>101 puan</strong> seri/per veya <strong>5 çift</strong> ile el açılır (Katlamalı'da masadaki en yüksek açılış geçilmelidir).</li>
+            <li><strong>Katı Yandan Alma:</strong> Soldan alınan taş o turda masada kullanılmalıdır; kullanamıyorsanız <strong>↩ Geri Bırak</strong> ile iade edip desteden çekebilirsiniz.</li>
+            <li>Okey veya işler taş atmak <strong>+101 ceza</strong>, el bittiğinde hiç açmamak <strong>+202 ceza</strong> (2× bitişte 404) yazar.</li>
+          </ul>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button id="btn-help-close" class="btn btn-primary" type="button">Anladım</button>
+      </div>
+    </div>
+  </div>
 
   <!-- Round / Scoreboard Modal -->
   <div id="round-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">

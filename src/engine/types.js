@@ -19,6 +19,11 @@ export const OKEY101_VARIANTS = Object.freeze({
   FOLDING: 'folding',
 });
 
+export const DISCARD_DRAW_RULES = Object.freeze({
+  STRICT: 'strict',
+  FREE: 'free',
+});
+
 export const RACK_CONFIG = Object.freeze({
   [GAME_MODES.CLASSIC]: Object.freeze({
     rows: 2,
@@ -59,6 +64,8 @@ export const ACTION_TYPES = Object.freeze({
   MELD_TILE: 'meldTile',
   STEAL_OKEY: 'stealOkey',
   FINISH_HAND: 'finishHand',
+  CLAIM_GOSTERGE: 'claimGosterge',
+  UNDO_DISCARD_DRAW: 'undoDiscardDraw',
   MOVE_RACK_TILE: 'moveRackTile',
   SORT_RACK_RUNS: 'sortRackRuns',
   SORT_RACK_PAIRS: 'sortRackPairs',

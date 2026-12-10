@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <title>Okey & 101 UI Modül Testleri</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #0f172a; color: #e2e8f0; padding: 24px; }
+    h1 { margin-top: 0; }
+    .summary { font-size: 1.2rem; font-weight: 700; margin-bottom: 16px; }
+    .pass { color: #4ade80; }
+    .fail { color: #f87171; }
+    li { margin: 6px 0; }
+    #sandbox { position: fixed; left: 0; top: 0; width: 640px; height: 240px; opacity: 0.01; pointer-events: none; }
+    .box { width: 48px; height: 64px; display: inline-block; }
+  </style>
+</head>
+<body>
+  <h1>Okey &amp; 101 UI Modül Testleri</h1>
+  <div id="summary" class="summary">Çalıştırılıyor...</div>
+  <ul id="results"></ul>
+  <div id="sandbox"></div>
+
+  <script type="module">
+    import { DISCARD_DRAW_RULES, GAME_MODES, OKEY101_VARIANTS, TURN_PHASES } from '../src/engine/types.js';
+    import { createRack, moveTile } from '../src/engine/rack.js';
+    import { loadSettings, saveSettings } from '../src/ui/storage.js';
+    import { analyze101Rack, createTileElement, patchRack } from '../src/ui/tile-view.js';
+    import { createFxCanvas } from '../src/ui/fx-canvas.js';
+    import { createTileAnimator } from '../src/ui/animator.js';
+    import { createDragDropController } from '../src/ui/drag-drop.js';
+    import { formatLiveScore, openScoreModal } from '../src/ui/dom.js';
+
+    const results = [];
+    const sandbox = document.getElementById('sandbox');
+
+    function assert(cond, msg) {
+      if (!cond) throw new Error(msg);
+    }
+
+    async function test(name, fn) {
+      try {
+        await fn();
+        results.push({ name, ok: true });
+      } catch (err) {
+        results.push({ name, ok: false, error: err?.message || String(err) });
+      }
+    }
+
+    function mkTile(color, number, copy = 0) {
+      return { id: `${color}-${number}-${copy}`, color, number, copy, isFakeJoker: false };
+    }
+
+    const okeySpec = { color: 'red', number: 1 };
+
+    // 1. Storage round-trip and sanitization
+    await test('1. storage.js round-trip kaydetme ve doğrulama', () => {
+      const saved = saveSettings({
+        playerName: '  Tahir  ',
+        mode: GAME_MODES.OKEY_101,
+        variant: OKEY101_VARIANTS.FOLDING,
+        discardDrawRule: DISCARD_DRAW_RULES.FREE,
+        totalRounds: 7,
+      });
+      const loaded = loadSettings();
+      assert(saved.mode === GAME_MODES.OKEY_101, 'Mode not saved');
+      assert(loaded.playerName === 'Tahir', `Expected trimmed name Tahir, got ${loaded.playerName}`);
+      assert(loaded.variant === OKEY101_VARIANTS.FOLDING, 'Variant mismatch');
+      assert(loaded.discardDrawRule === DISCARD_DRAW_RULES.FREE, 'Discard rule mismatch');
+      assert(loaded.totalRounds === 7, 'Rounds mismatch');
+
+      // Sanitize invalid values
+      localStorage.setItem('okey_101_settings_v1', JSON.stringify({
+        playerName: 'ÇokUzunBirOyuncuİsmi12345',
+        mode: 'invalid',
+        variant: 'invalid',
+        discardDrawRule: 'invalid',
+        totalRounds: 99,
+      }));
+      const clean = loadSettings();
+      assert(clean.playerName.length === 14, `Expected 14-char cap, got ${clean.playerName.length}`);
+      assert(clean.mode === GAME_MODES.CLASSIC, 'Invalid mode should fall back to classic');
+      assert(clean.discardDrawRule === DISCARD_DRAW_RULES.STRICT, 'Invalid discard rule should fall back to strict');
+      assert(clean.totalRounds === 5, 'Invalid rounds should fall back to 5');
+      localStorage.removeItem('okey_101_settings_v1');
+    });
+
+    // 2. Tile element visuals (plain white flipped Okey, face-up indicator, purple Fake Joker)
+    await test('2. tile-view.js createTileElement: düz beyaz ters Okey, Sahte Okey ve gösterge', () => {
+      const realOkey = mkTile('red', 1, 0);
+      const flipped = createTileElement(realOkey, okeySpec);
+      assert(flipped.classList.contains('is-okey') && flipped.classList.contains('tile-flipped'), 'Real Okey must be flipped');
+      assert(flipped.children.length === 0, 'Flipped Okey must remain plain smooth white without inner elements');
+
+      const forcedFaceUp = createTileElement(realOkey, okeySpec, { forceFaceUp: true });
+      assert(!forcedFaceUp.classList.contains('tile-flipped'), 'forceFaceUp indicator must not flip');
+      assert(forcedFaceUp.textContent.includes('1'), 'forceFaceUp tile must render number');
+
+      const fake = { id: 'fake-0', color: 'joker', number: 0, copy: 0, isFakeJoker: true };
+      const fakeEl = createTileElement(fake, okeySpec);
+      assert(fakeEl.classList.contains('tile-joker') && fakeEl.textContent.includes('★'), 'Fake joker must render ★');
+    });
+
+    // 3. patchRack 60 FPS DOM node stability
+    await test('3. tile-view.js patchRack: seçim değişiminde ve taşımada DOM düğüm kararlılığı', () => {
+      const rackEl = document.createElement('div');
+      sandbox.appendChild(rackEl);
+
+      const rack = createRack(GAME_MODES.OKEY_101);
+      const t1 = mkTile('blue', 5, 0);
+      const t2 = mkTile('blue', 6, 0);
+      const t3 = mkTile('blue', 7, 0);
+      rack.slots[0] = t1;
+      rack.slots[1] = t2;
+      rack.slots[2] = t3;
+
+      let attachCount = 0;
+      const attach = () => { attachCount++; };
+
+      const analysis = analyze101Rack(rack, okeySpec);
+      patchRack({ rackEl, rack, okeySpec, is101: true, selectedTileId: null, analysis, attachTileHandlers: attach });
+      assert(rackEl.children.length === 30, `Expected 30 slots in 101 rack, got ${rackEl.children.length}`);
+      assert(attachCount === 3, `Expected 3 initial tile attaches, got ${attachCount}`);
+
+      const slot0Before = rackEl.children[0];
+      const tile0Before = slot0Before.querySelector('.tile');
+
+      // Re-render with selection toggled
+      patchRack({ rackEl, rack, okeySpec, is101: true, selectedTileId: t1.id, analysis, attachTileHandlers: attach });
+      const slot0After = rackEl.children[0];
+      const tile0After = slot0After.querySelector('.tile');
+
+      assert(slot0Before === slot0After, 'rack-slot DOM element must be preserved across renders');
+      assert(tile0Before === tile0After, 'unchanged tile DOM element must be preserved on selection toggle');
+      assert(tile0After.classList.contains('selected'), 'selected class must be toggled cleanly');
+      assert(attachCount === 3, `Tile handlers should not be re-attached on selection toggle (got ${attachCount})`);
+
+      // Move tile and confirm slot containers still preserved
+      const movedRack = moveTile(rack, 0, 5);
+      const analysis2 = analyze101Rack(movedRack, okeySpec);
+      patchRack({ rackEl, rack: movedRack, okeySpec, is101: true, selectedTileId: null, analysis: analysis2, attachTileHandlers: attach });
+      assert(rackEl.children[0] === slot0Before, 'rack-slot container 0 must persist after moveTile');
+      assert(rackEl.children[5].querySelector('.tile')?.dataset.tileId === t1.id, 'Moved tile should appear in slot 5');
+      rackEl.remove();
+    });
+
+    // 4. analyze101Rack filtering invalid clusters + row boundary separation + exact badges
+    await test('4. tile-view.js analyze101Rack: geçersiz 3’lü kümeyi eler, satır sınırını korur ve rozet üretir', () => {
+      const rack = createRack(GAME_MODES.OKEY_101); // 2 x 15
+      // Valid set 1: Red 11-12-13 (36) at slots 0..2
+      rack.slots[0] = mkTile('red', 11, 0);
+      rack.slots[1] = mkTile('red', 12, 0);
+      rack.slots[2] = mkTile('red', 13, 0);
+      // Invalid 3-tile cluster at slots 4..6 (must NOT be included in validSets!)
+      rack.slots[4] = mkTile('red', 4, 0);
+      rack.slots[5] = mkTile('blue', 7, 0);
+      rack.slots[6] = mkTile('black', 8, 0);
+      // Valid set 2: Blue 10-11-12 (33) at slots 8..10
+      rack.slots[8] = mkTile('blue', 10, 0);
+      rack.slots[9] = mkTile('blue', 11, 0);
+      rack.slots[10] = mkTile('blue', 12, 0);
+      // Valid set 3: 12-12-12 group (36) at end of row 0 (slots 12..14)
+      rack.slots[12] = mkTile('black', 12, 0);
+      rack.slots[13] = mkTile('yellow', 12, 0);
+      rack.slots[14] = mkTile('blue', 12, 1);
+      // Valid pair on row 1 start (slots 15..16) — must NOT merge with slot 14 across row break!
+      rack.slots[15] = mkTile('yellow', 9, 0);
+      rack.slots[16] = mkTile('yellow', 9, 1);
+
+      const res = analyze101Rack(rack, okeySpec);
+      assert(res.validSets.length === 3, `Expected 3 valid sets, got ${res.validSets.length}`);
+      assert(res.setSum === 105, `Expected setSum 105, got ${res.setSum}`);
+      assert(res.pairCount === 1 && res.validPairs.length === 1, `Expected 1 valid pair, got ${res.pairCount}`);
+      assert(!res.slotClassMap.has(4) && !res.slotClassMap.has(5), 'Invalid cluster slots must not get valid class');
+      assert(res.slotBadgeMap.get(1)?.text === '36', 'Expected badge 36 at slot 1');
+      assert(res.slotBadgeMap.get(9)?.text === '33', 'Expected badge 33 at slot 9');
+      assert(res.slotBadgeMap.get(13)?.text === '36', 'Expected badge 36 at slot 13');
+      assert(res.slotBadgeMap.get(15)?.text === 'Çift', 'Expected Çift badge at slot 15');
+    });
+
+    // 5. dom.js openScoreModal & formatLiveScore
+    await test('5. dom.js skor modalı: bitiş rozeti, açmamış (202) notu ve canlı ceza formatı', () => {
+      const wrap = document.createElement('div');
+      wrap.innerHTML = `
+        <div id="m-overlay" class="hidden">
+          <h2 id="m-title"></h2>
+          <p id="m-sub"></p>
+          <table><tbody id="m-body"></tbody></table>
+          <button id="m-close"></button>
+          <button id="m-next"></button>
+        </div>
+      `;
+      sandbox.appendChild(wrap);
+      const mockEls = {
+        roundModal: wrap.querySelector('#m-overlay'),
+        modalTitle: wrap.querySelector('#m-title'),
+        modalSubtitle: wrap.querySelector('#m-sub'),
+        modalScoreBody: wrap.querySelector('#m-body'),
+        btnModalClose: wrap.querySelector('#m-close'),
+        btnNextRound: wrap.querySelector('#m-next'),
+      };
+
+      const activeState = { phase: TURN_PHASES.PLAY };
+      assert(
+        formatLiveScore({ score: 50, penaltyPoints: 101 }, activeState) === '151 p (+101 ceza)',
+        'Active penalty live score format mismatch'
+      );
+
+      const endState = {
+        mode: GAME_MODES.OKEY_101,
+        phase: TURN_PHASES.ROUND_OVER,
+        round: 1,
+        totalRounds: 5,
+        winnerIndex: 0,
+        roundSummary: { finishType: 'pairs', discardedOkey: false, deltas: [-202, 404, 40, 20] },
+        players: [
+          { name: 'Tahir', score: -202, hasOpened: true, penaltyPoints: 0 },
+          { name: 'Sağ Bot', score: 404, hasOpened: false, penaltyPoints: 0 },
+          { name: 'Karşı Bot', score: 40, hasOpened: true, penaltyPoints: 0 },
+          { name: 'Sol Bot', score: 20, hasOpened: true, penaltyPoints: 0 },
+        ],
+      };
+
+      openScoreModal(mockEls, endState, false);
+      assert(!mockEls.roundModal.classList.contains('hidden'), 'Modal should open');
+      assert(mockEls.modalSubtitle.textContent.includes('Çifte Bitiş (2×)'), 'Expected pairs finish badge');
+      assert(mockEls.modalScoreBody.textContent.includes('Açmamış (202)'), 'Expected unopened note for Sağ Bot');
+      wrap.remove();
+    });
+
+    // 6. fx-canvas.js rAF lifecycle
+    await test('6. fx-canvas.js: parçacık efektinde aktifleşir ve temizlenince rAF durur', () => {
+      const canvas = document.createElement('canvas');
+      sandbox.appendChild(canvas);
+      const fx = createFxCanvas(canvas);
+      assert(fx.isActive() === false, 'FX canvas must start idle');
+      fx.celebrateWin();
+      fx.sparkleAt(120, 120);
+      fx.penaltyFlash();
+      const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
+      if (!reduced) {
+        assert(fx.isActive() === true, 'FX canvas should run rAF during burst');
+      }
+      fx.clear();
+      assert(fx.isActive() === false, 'FX canvas must stop rAF immediately on clear()');
+      canvas.remove();
+    });
+
+    // 7. animator.js flight completes without leaking ghost nodes
+    await test('7. animator.js: uçuş animasyonu temiz tamamlanır ve hayalet düğüm sızdırmaz', async () => {
+      const fromEl = document.createElement('div');
+      const toEl = document.createElement('div');
+      fromEl.className = 'box';
+      toEl.className = 'box';
+      sandbox.append(fromEl, toEl);
+
+      const animator = createTileAnimator(createTileElement);
+      await animator.fly({
+        fromEl,
+        toEl,
+        tile: mkTile('red', 7, 0),
+        okeySpec,
+        durationMs: 30,
+      });
+
+      const leaked = document.querySelectorAll('.tile-flight-ghost').length;
+      assert(leaked === 0, `Expected 0 leaked flight ghosts, found ${leaked}`);
+      fromEl.remove();
+      toEl.remove();
+    });
+
+    // 8. drag-drop.js single-tap select & double-tap fast discard
+    await test('8. drag-drop.js: tek dokunuş seçim, hızlı çift dokunuş hızlı taş atma tetikler', () => {
+      const slot = document.createElement('div');
+      slot.className = 'rack-slot';
+      slot.dataset.slotIndex = '3';
+      const tile = mkTile('black', 10, 0);
+      const tileEl = createTileElement(tile, okeySpec);
+      slot.appendChild(tileEl);
+      sandbox.appendChild(slot);
+
+      const selected = [];
+      const fastDiscarded = [];
+      const ctrl = createDragDropController({
+        getState: () => ({ currentTurn: 0, phase: TURN_PHASES.PLAY, mode: GAME_MODES.CLASSIC }),
+        onSelectTile: (id) => selected.push(id),
+        onFastDiscard: (id) => fastDiscarded.push(id),
+        onClickSound: () => {},
+      });
+      ctrl.attachTile(tileEl, tile);
+
+      // First tap
+      tileEl.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 1, button: 0, pointerType: 'touch', clientX: 20, clientY: 20 }));
+      tileEl.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1, button: 0, pointerType: 'touch', clientX: 20, clientY: 20 }));
+      assert(selected.length === 1 && selected[0] === tile.id, 'Single tap should trigger onSelectTile');
+      assert(fastDiscarded.length === 0, 'Single tap must not fast-discard');
+
+      // Second rapid tap (double-tap within 320ms)
+      tileEl.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 2, button: 0, pointerType: 'touch', clientX: 20, clientY: 20 }));
+      tileEl.dispatchEvent(new PointerEvent('pointerup', { pointerId: 2, button: 0, pointerType: 'touch', clientX: 20, clientY: 20 }));
+      assert(fastDiscarded.length === 1 && fastDiscarded[0] === tile.id, 'Double tap in PLAY should trigger onFastDiscard');
+
+      ctrl.destroy();
+      slot.remove();
+    });
+
+    // 9. drag-drop.js cleanupIfDetached preserves active drag on live DOM while cleaning detached drags
+    await test('9. drag-drop.js: bot turlarında aktif sürükleme kesilmez, kopuk eleman temizlenir', () => {
+      const slot = document.createElement('div');
+      slot.className = 'rack-slot';
+      slot.dataset.slotIndex = '1';
+      const tile = mkTile('blue', 8, 0);
+      const tileEl = createTileElement(tile, okeySpec);
+      slot.appendChild(tileEl);
+      sandbox.appendChild(slot);
+
+      const ctrl = createDragDropController({
+        getState: () => ({ currentTurn: 1, phase: TURN_PHASES.PLAY, mode: GAME_MODES.CLASSIC }),
+        onClickSound: () => {},
+      });
+      ctrl.attachTile(tileEl, tile);
+
+      // Start a real drag (> 6px)
+      tileEl.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 10, button: 0, pointerType: 'touch', clientX: 10, clientY: 10 }));
+      tileEl.dispatchEvent(new PointerEvent('pointermove', { pointerId: 10, button: 0, pointerType: 'touch', clientX: 35, clientY: 10 }));
+      assert(document.querySelectorAll('.tile-drag-ghost').length === 1, 'Drag ghost must exist while dragging');
+
+      assert(typeof ctrl.cleanupIfDetached === 'function', 'ctrl.cleanupIfDetached must be exported');
+      ctrl.cleanupIfDetached();
+      assert(document.querySelectorAll('.tile-drag-ghost').length === 1, 'cleanupIfDetached must NOT abort live connected drag');
+
+      // Now detach the tile element (simulating rack reset) -> cleanupIfDetached must clean up
+      slot.remove();
+      ctrl.cleanupIfDetached();
+      assert(document.querySelectorAll('.tile-drag-ghost').length === 0, 'cleanupIfDetached must remove ghost when dragged tile detaches');
+
+      ctrl.destroy();
+    });
+
+    const passed = results.filter((r) => r.ok).length;
+    const failed = results.length - passed;
+    const summaryEl = document.getElementById('summary');
+    const listEl = document.getElementById('results');
+
+    summaryEl.textContent = `${passed}/${results.length} UI testi geçti (${failed} başarısız)`;
+    summaryEl.className = `summary ${failed === 0 ? 'pass' : 'fail'}`;
+    document.title = failed === 0 ? 'PASS' : 'FAIL';
+
+    for (const r of results) {
+      const li = document.createElement('li');
+      li.className = r.ok ? 'pass' : 'fail';
+      li.textContent = `${r.ok ? '✓' : '✗'} ${r.name}${r.error ? ' — ' + r.error : ''}`;
+      listEl.appendChild(li);
+    }
+
+    window.__UI_TEST_REPORT__ = { total: results.length, passed, failed, results };
+  </script>
+</body>
+</html>

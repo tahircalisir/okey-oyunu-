@@ -479,14 +479,15 @@ export function findWinningPartition(tiles14, okeySpec) {
     return { valid: false, finishType: null };
   }
 
-  const runsGroups = findRunsAndGroupsPartition(tiles14, okeySpec);
-  if (runsGroups.valid) {
-    return { valid: true, finishType: 'normal', sets: runsGroups.sets };
-  }
-
+  // Prefer 7 pairs (-4 penalty) over runs/groups (-2 penalty) when a hand qualifies for both
   const pairs = findPairsPartition(tiles14, okeySpec);
   if (pairs.valid) {
     return { valid: true, finishType: 'pairs', sets: pairs.sets };
+  }
+
+  const runsGroups = findRunsAndGroupsPartition(tiles14, okeySpec);
+  if (runsGroups.valid) {
+    return { valid: true, finishType: 'normal', sets: runsGroups.sets };
   }
 
   return { valid: false, finishType: null };
@@ -553,6 +554,10 @@ function validateExplicitArrangement(remaining14, arrangement, okeySpec) {
  */
 export const classicRuleEngine = {
   mode: GAME_MODES.CLASSIC,
+
+  applyGostergePenalty(state, holderIndex) {
+    return applyGostergePenalty(state, holderIndex);
+  },
 
   /**
    * Validates finishing a hand in Classic Okey.
@@ -623,7 +628,7 @@ export const classicRuleEngine = {
   calculateRoundScores(state, winnerIndex, finishInfo = {}) {
     const currentScores = state.players.map((p) => p.score);
     if (winnerIndex === null || winnerIndex === undefined || finishInfo?.reason === 'deck_empty') {
-      return { scores: currentScores, penaltyApplied: 0 };
+      return { scores: currentScores, deltas: currentScores.map(() => 0), penaltyApplied: 0 };
     }
 
     let penalty = CLASSIC_SCORES.NORMAL_FINISH_PENALTY;
@@ -637,9 +642,11 @@ export const classicRuleEngine = {
     const scores = currentScores.map((score, idx) =>
       idx === winnerIndex ? score : score - penalty
     );
+    const deltas = scores.map((score, idx) => score - currentScores[idx]);
 
     return {
       scores,
+      deltas,
       penaltyApplied: penalty,
       finishType: finishInfo.finishType || 'normal',
       discardedOkey: Boolean(finishInfo.discardedOkey),
